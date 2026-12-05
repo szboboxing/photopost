@@ -365,7 +365,8 @@ export default {
       cats.forEach(function (c) { validCat[c.id] = 1; });
       const clean = tracks.slice(0, 50).map(function (t) {
         const picked = resolveType(t.type, t.key);
-        const category = String(t.category || '');
+        // 兼容两种字段名：内部用 category，接口 / 后台传 cat
+        const category = String(t.category !== undefined ? t.category : (t.cat || ''));
         return {
           id: String(t.id || ''),
           name: String(t.name || '未命名').slice(0, 80),
