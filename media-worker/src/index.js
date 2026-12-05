@@ -81,10 +81,32 @@ function resolveType(rawType, nameOrKey) {
   return { type: 'application/octet-stream', ext: ext || 'bin' };
 }
 
+// 歌单分类：存于 index.json 的 cats 数组，曲目用 category 字段指向分类 id（空串 = 未分类）
+const CAT_MAX = 30;
+function cleanCats(raw) {
+  const list = Array.isArray(raw) ? raw.slice(0, CAT_MAX) : [];
+  const seen = {};
+  const out = [];
+  list.forEach(function (c) {
+    const id = String((c && c.id) || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24);
+    const name = String((c && c.name) || '').replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (!id || !name || seen[id]) return;
+    seen[id] = 1;
+    out.push({ id: id, name: name });
+  });
+  return out;
+}
+
 async function readIndex(env) {
   const obj = await env.MUSIC.get(INDEX_KEY);
-  if (!obj) return { tracks: [] };
-  try { return await obj.json(); } catch (e) { return { tracks: [] }; }
+  if (!obj) return { tracks: [], cats: [] };
+  try {
+    const data = await obj.json();
+    return {
+      tracks: Array.isArray(data && data.tracks) ? data.tracks : [],
+      cats: cleanCats(data && data.cats)
+    };
+  } catch (e) { return { tracks: [], cats: [] }; }
 }
 
 // 站点设置（目前只有「首页热播榜单」开关），后台可随时切换
@@ -251,6 +273,7 @@ export default {
       const lim = limits(env);
       return json({
         tracks: idx.tracks || [],
+        cats: idx.cats || [],
         usage: {
           count: (idx.tracks || []).length,
           bytes: usedBytes(idx),
@@ -278,6 +301,8 @@ export default {
       const key = `music/${id}.${picked.ext}`;
 
       const idx = await readIndex(env);
+      const catRaw = String(url.searchParams.get('cat') || '');
+      const cat = (idx.cats || []).some(function (c) { return c.id === catRaw; }) ? catRaw : '';
       const used = usedBytes(idx);
       if (declared && used + declared > lim.maxStorageBytes) {
         return json({ error: '云端存储余量不足（已用 ' + fmtBytes(used) + ' / 上限 ' + lim.maxStorageMB + ' MB），请先删除一些媒体' }, 507);
@@ -310,6 +335,7 @@ export default {
       const track = {
         id, name, key, size, duration,
         type: picked.type,
+        category: cat,
         enabled: true,
         createdAt: Date.now()
       };
@@ -332,8 +358,14 @@ export default {
       try { body = await req.json(); } catch (e) { return json({ error: '格式错误' }, 400); }
       const tracks = Array.isArray(body && body.tracks) ? body.tracks : null;
       if (!tracks) return json({ error: '缺少 tracks' }, 400);
+      const idx = await readIndex(env);
+      // cats 未传时沿用现有分类，避免旧后台把分类清空
+      const cats = (body && body.cats !== undefined) ? cleanCats(body.cats) : (idx.cats || []);
+      const validCat = {};
+      cats.forEach(function (c) { validCat[c.id] = 1; });
       const clean = tracks.slice(0, 50).map(function (t) {
         const picked = resolveType(t.type, t.key);
+        const category = String(t.category || '');
         return {
           id: String(t.id || ''),
           name: String(t.name || '未命名').slice(0, 80),
@@ -341,12 +373,13 @@ export default {
           size: Number(t.size) || 0,
           duration: Number(t.duration) || 0,
           type: picked.type,
+          category: validCat[category] ? category : '',
           createdAt: Number(t.createdAt) || 0,
           enabled: !!t.enabled
         };
       }).filter(function (t) { return t.id && t.key.indexOf('music/') === 0; });
-      await writeIndex(env, { tracks: clean });
-      return json({ ok: true, count: clean.length });
+      await writeIndex(env, { tracks: clean, cats: cats });
+      return json({ ok: true, count: clean.length, cats: cats.length });
     }
 
     if (path === '/delete' && req.method === 'POST') {
